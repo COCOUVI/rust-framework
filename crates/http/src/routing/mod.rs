@@ -43,6 +43,7 @@ pub use self::params::parse as parse_params;
 pub use self::resource::{__AddAction, __Missing, __Probe, __SkipAction};
 pub use self::resource::{Action, Actions, Resource, ResourceRoutes};
 pub(crate) use self::router::Target;
+pub(crate) use self::router::query_method;
 pub use self::router::{Route, RouteGroup, Router};
 #[doc(hidden)]
 pub use self::table::Group;

@@ -121,6 +121,24 @@ pub fn delete(url: impl Into<String>) -> PendingRequest {
     request(Method::DELETE, url)
 }
 
+/// Start a `QUERY` request.
+///
+/// `QUERY` is safe and idempotent, and carries its parameters in the request body. Give the
+/// request a body with [`json`](PendingRequest::json), [`form`](PendingRequest::form), or
+/// [`body`](PendingRequest::body). To add query-string parameters instead, call
+/// [`query`](PendingRequest::query) on the returned request.
+///
+/// ```no_run
+/// # async fn example() -> laravel::Result<()> {
+/// laravel::http::client::query("https://example.com/search")
+///     .json(serde_json::json!({ "filter": "active" }))
+///     .await?;
+/// # Ok(()) }
+/// ```
+pub fn query(url: impl Into<String>) -> PendingRequest {
+    request(query_method(), url)
+}
+
 /// Start a request with any method.
 ///
 /// ```no_run
@@ -132,6 +150,11 @@ pub fn delete(url: impl Into<String>) -> PendingRequest {
 /// ```
 pub fn request(method: Method, url: impl Into<String>) -> PendingRequest {
     PendingRequest::new().request(method, url)
+}
+
+/// The `QUERY` method, without requiring a newer `http` crate than the dependency allows.
+fn query_method() -> Method {
+    Method::from_bytes(b"QUERY").expect("QUERY is a valid HTTP method")
 }
 
 /// Start a reusable request whose relative URLs resolve against `url`.

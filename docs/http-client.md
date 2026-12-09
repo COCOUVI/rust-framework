@@ -137,6 +137,15 @@ client::get("https://example.com/search")
 
 Because Rust arrays require uniform element types, use `json!` or a `Serialize` struct when mixing value types, or chain multiple `.query(..)` calls.
 
+To send the HTTP `QUERY` method, use `client::query`. Its parameters travel in the request body, for example as JSON. The `.query(..)` method on the returned request still appends URL query-string parameters, so the two names may appear together:
+
+```rust
+client::query("https://example.com/search")
+    .query([("page", 2)])
+    .json(json!({ "filter": "active" }))
+    .await?;
+```
+
 Use `form` to send URL-encoded form bodies, `body` to send a raw body with an explicit content type, or `body_file` to stream a file directly from disk without buffering it in memory:
 
 ```rust

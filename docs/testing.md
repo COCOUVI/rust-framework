@@ -170,7 +170,7 @@ A test that names a factory still runs inside its application when it takes no a
 <a name="making-requests"></a>
 ## Making requests
 
-Send HTTP requests in a test by calling `get`, `post`, `put`, `patch`, or `delete` on `app` and awaiting the request, which returns a `TestResponse` for chaining [assertions](#available-assertions):
+Send HTTP requests in a test by calling `get`, `post`, `put`, `patch`, `delete`, or `query` on `app` and awaiting the request, which returns a `TestResponse` for chaining [assertions](#available-assertions):
 
 ```rust
 use laravel::testing::prelude::*;

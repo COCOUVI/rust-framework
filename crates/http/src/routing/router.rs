@@ -151,6 +151,30 @@ impl Router {
         self.on(&[Method::OPTIONS], uri, handler)
     }
 
+    /// Register a route for `QUERY` requests.
+    ///
+    /// `QUERY` is safe and idempotent, and carries the query in the request body, which is useful
+    /// when the parameters are too large or too complex for a URL. The request body is read like
+    /// any other route's, with [`Request`](crate::http::Request), [`Json`](crate::http::Json), or
+    /// another extractor.
+    ///
+    /// ```
+    /// use laravel::routing::Router;
+    ///
+    /// fn routes(route: &mut Router) {
+    ///     route.query("/search", || async { "Search results" });
+    /// }
+    /// ```
+    #[track_caller]
+    pub fn query<H, T>(&mut self, uri: &str, handler: H) -> &mut Route
+    where
+        H: Handler<T>,
+        T: 'static,
+    {
+        let method = query_method();
+        self.on(&[method], uri, handler)
+    }
+
     /// Register a route for `GET`, `HEAD`, `POST`, `PUT`, `PATCH`, `DELETE`, and `OPTIONS` requests.
     #[track_caller]
     pub fn any<H, T>(&mut self, uri: &str, handler: H) -> &mut Route
@@ -163,9 +187,9 @@ impl Router {
 
     /// Register a route for the given methods.
     ///
-    /// The router supports `GET`, `HEAD`, `POST`, `PUT`, `PATCH`, `DELETE`, `OPTIONS`, `TRACE`,
-    /// and `CONNECT`. The application fails to start if `methods` is empty or holds any other
-    /// method.
+    /// The router supports `GET`, `HEAD`, `POST`, `PUT`, `PATCH`, `DELETE`, `OPTIONS`, `QUERY`,
+    /// `TRACE`, and `CONNECT`. The application fails to start if `methods` is empty or holds any
+    /// other method.
     #[track_caller]
     pub fn on<H, T>(&mut self, methods: &[Method], uri: &str, handler: H) -> &mut Route
     where
@@ -385,6 +409,10 @@ impl Router {
         H: Handler<T>,
         T: 'static,
     {
+        let query_handler = methods
+            .iter()
+            .any(is_query)
+            .then(|| query_method_router(handler.clone()));
         let handler =
             method_filter(methods).map_or_else(MethodRouter::new, |filter| handler.into_method_router(filter));
 
@@ -400,6 +428,7 @@ impl Router {
             target,
             problem: None,
             handler,
+            query_handler,
             location: Location::caller(),
         }
     }
@@ -551,6 +580,7 @@ pub struct Route {
     pub(crate) target: Target,
     pub(crate) problem: Option<String>,
     pub(crate) handler: MethodRouter,
+    pub(crate) query_handler: Option<MethodRouter>,
     pub(crate) location: &'static Location<'static>,
 }
 
@@ -675,11 +705,63 @@ pub(super) const ANY: &[Method] = &[
     Method::OPTIONS,
 ];
 
-/// The filter that matches every given method. Returns `None` when one of the methods can't be
-/// routed, or when there are no methods.
+/// The `QUERY` method, without requiring a newer `http` crate than the dependency allows.
+pub(crate) fn query_method() -> Method {
+    Method::from_bytes(b"QUERY").expect("QUERY is a valid HTTP method")
+}
+
+pub(super) fn is_query(method: &Method) -> bool {
+    method == query_method()
+}
+
+/// Builds the fallback-only router that answers `QUERY` requests.
+///
+/// Axum's `MethodFilter` has no `QUERY` bit, so the handler is stored under `TRACE`, a method the
+/// query router never answers. A layer puts `QUERY` back before the handler runs, and another
+/// strips the `Allow: TRACE` header that Axum adds for the proxy method.
+fn query_method_router<H, T>(handler: H) -> MethodRouter
+where
+    H: Handler<T>,
+    T: 'static,
+{
+    let handler = handler
+        .into_method_router(MethodFilter::TRACE)
+        .route_layer(axum::middleware::from_fn(restore_query_method));
+
+    MethodRouter::new()
+        .fallback_service(handler)
+        .layer(axum::middleware::from_fn(proxy_query_method))
+}
+
+async fn proxy_query_method(
+    mut request: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> axum::response::Response {
+    *request.method_mut() = Method::TRACE;
+    let mut response = next.run(request).await;
+    let allow = response.headers().get(http::header::ALLOW);
+
+    if allow.is_some_and(|value| value == "TRACE") {
+        response.headers_mut().remove(http::header::ALLOW);
+    }
+
+    response
+}
+
+async fn restore_query_method(
+    mut request: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> axum::response::Response {
+    *request.method_mut() = query_method();
+    next.run(request).await
+}
+
+/// The filter that matches every given method other than `QUERY`, which Axum's `MethodFilter`
+/// doesn't know. Returns `None` when there are no other methods.
 pub(super) fn method_filter(methods: &[Method]) -> Option<MethodFilter> {
     methods
         .iter()
+        .filter(|method| !is_query(method))
         .map(|method| MethodFilter::try_from(method.clone()).ok())
         .reduce(|filter, next| Some(filter?.or(next?)))
         .flatten()

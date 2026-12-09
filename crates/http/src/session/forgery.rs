@@ -154,7 +154,8 @@ impl Middleware for PreventRequestForgery {
             crate::error::fail("PreventRequestForgery needs a session: it must run after StartSession")
         })?;
 
-        let is_reading = matches!(*request.method(), Method::GET | Method::HEAD | Method::OPTIONS);
+        let is_reading = matches!(*request.method(), Method::GET | Method::HEAD | Method::OPTIONS)
+            || request.method() == crate::routing::query_method();
         let is_excepted = self.except.iter().any(|pattern| request.resembles(pattern));
 
         let allowed = is_reading

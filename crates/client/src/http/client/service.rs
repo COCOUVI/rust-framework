@@ -139,6 +139,11 @@ impl Client {
         self.request(Method::DELETE, url)
     }
 
+    /// Start a `QUERY` request using this client.
+    pub fn query(&self, url: impl Into<String>) -> PendingRequest {
+        self.request(super::query_method(), url)
+    }
+
     /// Start a request with any method using this client.
     ///
     /// The request holds a shared handle to the client, so it can outlive this value. Clones of a

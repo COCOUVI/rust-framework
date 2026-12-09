@@ -204,6 +204,14 @@ impl PendingRequest {
         self.request(Method::DELETE, url)
     }
 
+    /// Start a `QUERY` request to `url` with this request's options.
+    ///
+    /// This uses the `QUERY` HTTP method, whose parameters travel in the request body. To add
+    /// query-string parameters instead, call [`query`](Self::query) on the returned request.
+    pub fn query_request(&self, url: impl Into<String>) -> Self {
+        self.request(super::query_method(), url)
+    }
+
     /// Start a request with any method to `url` with this request's options.
     ///
     /// The request uses a URL that starts with `http://` or `https://` as it is. Any other URL is

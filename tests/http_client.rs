@@ -9,7 +9,7 @@ use axum::http::{HeaderMap, Method, StatusCode, Uri};
 use axum::routing::{any, get};
 use laravel::Application;
 use laravel::config::Env;
-use laravel::http::client::{self, Backoff, Client, Error, Request};
+use laravel::http::client::{self, Backoff, Client, Error, PendingRequest, Request};
 use laravel::http::sse::EventStream;
 use laravel::stream::StreamExt;
 use laravel::testing::MakesHttpRequests;
@@ -1641,6 +1641,37 @@ async fn redact_url_omits_path_from_errors_and_debug_output() {
             .await
             .unwrap_err();
         assert!(error.to_string().contains("https://hooks.example.com/fail/public-path"));
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn query_requests_send_their_method_and_json_body() {
+    let (url, _) = server().await;
+    let app = application();
+    app.scope(async || {
+        let requests = [
+            client::request(
+                Method::from_bytes(b"QUERY").expect("QUERY is a valid method"),
+                format!("{url}/query"),
+            ),
+            client::query(format!("{url}/query")),
+            Client::new().query(format!("{url}/query")),
+            PendingRequest::new().query_request(format!("{url}/query")),
+        ];
+
+        for request in requests {
+            let response = request
+                .json(json!({ "filter": "active" }))
+                .await
+                .unwrap()
+                .json::<Value>()
+                .unwrap();
+
+            assert_eq!(response["method"], "QUERY");
+            assert_eq!(response["content_type"], "application/json");
+            assert_eq!(response["body"], r#"{"filter":"active"}"#);
+        }
     })
     .await;
 }

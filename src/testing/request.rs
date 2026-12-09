@@ -82,6 +82,15 @@ pub trait MakesHttpRequests {
     fn delete(&self, uri: impl AsRef<str>) -> TestRequest {
         self.request(Method::DELETE, uri)
     }
+
+    /// Send a `QUERY` request to the application.
+    ///
+    /// Give the request a body with [`json`](TestRequest::json),
+    /// [`form`](TestRequest::form), or [`body`](TestRequest::body).
+    #[track_caller]
+    fn query(&self, uri: impl AsRef<str>) -> TestRequest {
+        self.request(Method::from_bytes(b"QUERY").expect("QUERY is a valid HTTP method"), uri)
+    }
 }
 
 impl MakesHttpRequests for Application {

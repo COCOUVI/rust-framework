@@ -136,9 +136,20 @@ route.put(uri, handler);
 route.patch(uri, handler);
 route.delete(uri, handler);
 route.options(uri, handler);
+route.query(uri, handler);
 ```
 
-A `GET` route also responds to `HEAD`. To respond to several methods, use `on`. To respond to every method, use `any`:
+A `GET` route also responds to `HEAD`. A `QUERY` route reads its parameters from the request body, which suits searches whose filters are too large or too complex for a URL:
+
+```rust
+use laravel::http::Json;
+
+route.query("/search", |Json(filters): Json<serde_json::Value>| async move {
+    Json(filters)
+});
+```
+
+To respond to several methods, use `on`. To respond to every method, use `any`:
 
 ```rust
 use laravel::http::Method;

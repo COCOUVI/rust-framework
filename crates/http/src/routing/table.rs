@@ -24,7 +24,7 @@ use super::domain::Domain;
 use super::handler::{HandlerId, RouteHandler};
 use super::model::__Parameter;
 use super::pattern::{Placeholder, Segment, encode_text};
-use super::router::{ANY, Route, ScopedBindings, Target, method_filter};
+use super::router::{ANY, Route, ScopedBindings, Target, is_query};
 use super::url::{Params, encode_path, encode_segment};
 use crate::context::{Context, Internals};
 use crate::error::{Error, Result, abort};
@@ -704,15 +704,37 @@ fn compile_host<B: BoundaryLayer>(
         .iter()
         .map(|(_, route)| compile_route(route, middleware, serving))
         .collect();
+    let compiled_query: Vec<_> = routes
+        .routes
+        .iter()
+        .map(|(_, route)| {
+            route
+                .query_handler
+                .is_some()
+                .then(|| compile_query_route(route, middleware, serving))
+        })
+        .collect();
     let methods = by_method
         .into_iter()
         .zip(trees)
-        .map(|((method, by_path), paths)| super::dispatch::MethodRoutes {
-            method: method.clone(),
-            paths,
-            router: by_path.into_iter().fold(axum::Router::new(), |router, (path, index)| {
-                router.route(&path, compiled[index].clone())
-            }),
+        .map(|((method, by_path), paths)| {
+            let query = is_query(method);
+            let router = by_path.into_iter().fold(axum::Router::new(), |router, (path, index)| {
+                let handler = if query {
+                    compiled_query[index]
+                        .as_ref()
+                        .expect("a QUERY route has a query handler")
+                        .clone()
+                } else {
+                    compiled[index].clone()
+                };
+                router.route(&path, handler)
+            });
+            super::dispatch::MethodRoutes {
+                method: method.clone(),
+                paths,
+                router,
+            }
         })
         .collect();
 
@@ -798,31 +820,73 @@ fn identity(route: &Route) -> Arc<RouteIdentity> {
 }
 
 fn compile_route<B: BoundaryLayer>(route: &Route, middleware: &MiddlewareConfig, serving: &Serving<B>) -> MethodRouter {
+    // A route with only QUERY has no standard method for Axum's router, so it leaves an empty
+    // method router behind for the `405` and `OPTIONS` responses. The QUERY router handles it.
+    if route.methods.iter().all(is_query) {
+        return MethodRouter::new();
+    }
+
+    compile_method_router(route, route.handler.clone(), middleware, serving, false)
+}
+
+fn compile_query_route<B: BoundaryLayer>(
+    route: &Route,
+    middleware: &MiddlewareConfig,
+    serving: &Serving<B>,
+) -> MethodRouter {
+    let handler = route.query_handler.clone().expect("a QUERY route has a query handler");
+    compile_method_router(route, handler, middleware, serving, true)
+}
+
+fn compile_method_router<B: BoundaryLayer>(
+    route: &Route,
+    handler: MethodRouter,
+    middleware: &MiddlewareConfig,
+    serving: &Serving<B>,
+    query: bool,
+) -> MethodRouter {
     let identity = identity(route);
 
     let group_middleware = group_middleware(route, middleware);
     let limits = route.middleware.limits().or(group_middleware.limits());
     let is_fallback = matches!(route.target, Target::Fallback(_));
 
-    // Without group or route middleware, as API routes usually are, one `route_layer` holds all three...
+    // Without group or route middleware, as API routes usually are, one layer holds all three...
     // layers, so Axum doesn't box each into its own `Route`...
     if route.middleware.is_empty() && group_middleware.is_empty() && !is_fallback {
-        return route.handler.clone().route_layer(
-            tower::ServiceBuilder::new()
-                .layer(WithCurrentRoute {
-                    route: identity,
-                    limits,
-                })
-                .layer(serving.leaf_boundary.clone())
-                .layer(limits::Enforce)
-                .into_inner(),
-        );
+        let layers = tower::ServiceBuilder::new()
+            .layer(WithCurrentRoute {
+                route: identity,
+                limits,
+            })
+            .layer(serving.leaf_boundary.clone())
+            .layer(limits::Enforce)
+            .into_inner();
+        return if query {
+            handler.layer(layers)
+        } else {
+            handler.route_layer(layers)
+        };
     }
 
-    let boundary = |method: MethodRouter| method.route_layer(serving.boundary.clone());
-    let handler = route.handler.clone().layer(limits::Enforce);
-    let handler = route.middleware.apply_to_route(boundary(handler), &boundary);
-    let handler = group_middleware.apply_to_route(handler, &boundary);
+    let boundary = |method: MethodRouter| {
+        if query {
+            method.layer(serving.boundary.clone())
+        } else {
+            method.route_layer(serving.boundary.clone())
+        }
+    };
+    let handler = handler.layer(limits::Enforce);
+    let handler = if query {
+        route.middleware.apply_to_query_route(boundary(handler), &boundary)
+    } else {
+        route.middleware.apply_to_route(boundary(handler), &boundary)
+    };
+    let handler = if query {
+        group_middleware.apply_to_query_route(handler, &boundary)
+    } else {
+        group_middleware.apply_to_route(handler, &boundary)
+    };
     let current_route = WithCurrentRoute {
         route: identity,
         limits,
@@ -832,6 +896,8 @@ fn compile_route<B: BoundaryLayer>(route: &Route, middleware: &MiddlewareConfig,
     // prefix renders as JSON...
     if is_fallback {
         handler.fallback(not_found).layer(current_route)
+    } else if query {
+        handler.layer(current_route)
     } else {
         handler.route_layer(current_route)
     }
@@ -1069,7 +1135,12 @@ fn check(route: &Route, domain: Option<&Domain>, problems: &mut Vec<String>) -> 
             problems.push(format!("`{}` redirects to `{destination}`: {error}", route.uri));
         }
     }
-    if method_filter(&route.methods).is_none() {
+    let routable = !route.methods.is_empty()
+        && route
+            .methods
+            .iter()
+            .all(|method| is_query(method) || MethodFilter::try_from(method.clone()).is_ok());
+    if !routable {
         problems.push(unroutable_methods(route));
         return None;
     }
@@ -1081,7 +1152,7 @@ fn unroutable_methods(route: &Route) -> String {
     let unsupported: Vec<String> = route
         .methods
         .iter()
-        .filter(|method| MethodFilter::try_from((*method).clone()).is_err())
+        .filter(|method| !is_query(method) && MethodFilter::try_from((*method).clone()).is_err())
         .map(|method| format!("`{method}`"))
         .collect();
 

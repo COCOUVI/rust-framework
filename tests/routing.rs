@@ -1492,3 +1492,96 @@ async fn each_method_matches_its_own_paths_across_domains_and_api_routes() {
         .assert_status(405)
         .assert_header("allow", "GET, HEAD, POST");
 }
+
+#[tokio::test]
+async fn test_requests_send_query_methods_with_json_bodies() {
+    use laravel::http::IntoResponse;
+
+    struct QueryEcho;
+
+    impl Middleware for QueryEcho {
+        async fn handle(&self, mut request: Request, next: Next) -> laravel::Result<Response> {
+            if request.method() != Method::QUERY {
+                return Ok(next.run(request).await);
+            }
+
+            request.load_input().await?;
+            let body: serde_json::Value = request.parse()?;
+            Ok(Json(json!({
+                "method": request.method().as_str(),
+                "body": body,
+            }))
+            .into_response())
+        }
+    }
+
+    let app = configure(|_| {})
+        .with_middleware(|middleware, _| {
+            middleware.append(QueryEcho);
+        })
+        .create();
+
+    app.request(
+        Method::from_bytes(b"QUERY").expect("QUERY is a valid method"),
+        "/search",
+    )
+    .json(json!({ "filter": "active" }))
+    .await
+    .assert_ok()
+    .assert_json(json!({ "method": "QUERY", "body": { "filter": "active" } }));
+}
+
+#[tokio::test]
+async fn query_routes_read_json_bodies_and_are_method_aware() {
+    let app = configure(|route| {
+        route.query("/search", |Json(filter): Json<serde_json::Value>| async move {
+            Json(filter)
+        });
+    })
+    .create();
+
+    app.query("/search")
+        .json(json!({ "filter": "active" }))
+        .await
+        .assert_ok()
+        .assert_json(json!({ "filter": "active" }));
+
+    app.post("/search")
+        .await
+        .assert_status(405)
+        .assert_header("allow", "QUERY");
+    app.request(Method::OPTIONS, "/search")
+        .await
+        .assert_ok()
+        .assert_header("allow", "QUERY");
+
+    let result = app.command("route:list --json").await;
+    result.assert_successful();
+    let routes: Vec<serde_json::Value> = serde_json::from_str(result.output()).unwrap();
+    let route = routes.iter().find(|route| route["uri"] == "/search").unwrap();
+    assert_eq!(route["methods"], json!(["QUERY"]));
+}
+
+#[tokio::test]
+async fn query_routes_run_their_route_and_group_middleware() {
+    struct Stamp(&'static str);
+    impl Middleware for Stamp {
+        async fn handle(&self, request: Request, next: Next) -> laravel::Result<Response> {
+            Ok(next.run(request).await.with_header(format!("x-{}", self.0), "yes"))
+        }
+    }
+
+    let app = configure(|route| {
+        route.middleware(Stamp("group")).group(|route| {
+            route.query("/search", || async { "found" }).middleware(Stamp("query"));
+        });
+    })
+    .create();
+
+    app.query("/search")
+        .await
+        .assert_ok()
+        .assert_see("found")
+        .assert_header("x-query", "yes")
+        .assert_header("x-group", "yes");
+}

@@ -593,6 +593,9 @@ struct Entry {
     name: &'static str,
     limits: Limits,
     route: Arc<ApplyToRoute>,
+    // A route with only QUERY answers through its fallback, so its middleware wraps that fallback
+    // instead of using Axum's `route_layer`.
+    query_route: Arc<ApplyToRoute>,
     router: ApplyToRouter,
 }
 
@@ -702,13 +705,37 @@ impl MiddlewareGroup {
 
     pub(crate) fn apply_to_route(
         &self,
+        route: MethodRouter,
+        boundary: &dyn Fn(MethodRouter) -> MethodRouter,
+    ) -> MethodRouter {
+        self.apply_to_route_with(route, boundary, false)
+    }
+
+    /// Applies the group's middleware to a router that answers through its fallback, as a
+    /// `QUERY`-only route does. Axum's `route_layer` refuses such a router, so every layer wraps
+    /// the fallback instead.
+    pub(crate) fn apply_to_query_route(
+        &self,
+        route: MethodRouter,
+        boundary: &dyn Fn(MethodRouter) -> MethodRouter,
+    ) -> MethodRouter {
+        self.apply_to_route_with(route, boundary, true)
+    }
+
+    fn apply_to_route_with(
+        &self,
         mut route: MethodRouter,
         boundary: &dyn Fn(MethodRouter) -> MethodRouter,
+        query: bool,
     ) -> MethodRouter {
         // Layers wrap what came before, so the first middleware goes on last...
         // Each middleware's error is rendered with the request as that middleware received it...
         for entry in self.entries.iter().rev() {
-            route = boundary((entry.route)(route));
+            route = boundary(if query {
+                (entry.query_route)(route)
+            } else {
+                (entry.route)(route)
+            });
         }
         route
     }
@@ -833,6 +860,7 @@ impl MiddlewareGroup {
                 name: type_name::<M>(),
                 limits,
                 route: Arc::new(|route| route),
+                query_route: Arc::new(|route| route),
                 router: ApplyToRouter::Layer(Arc::new(|router| router)),
             }],
         }
@@ -845,6 +873,7 @@ impl MiddlewareGroup {
         };
 
         let for_route: Arc<[Arc<dyn Chained>]> = Arc::new([Arc::clone(&middleware)]);
+        let for_query = Arc::clone(&for_route);
 
         Self {
             entries: vec![Entry {
@@ -854,6 +883,12 @@ impl MiddlewareGroup {
                 route: Arc::new(move |route| {
                     route.route_layer(ChainLayer {
                         chain: Arc::clone(&for_route),
+                        sole_global: false,
+                    })
+                }),
+                query_route: Arc::new(move |route| {
+                    route.layer(ChainLayer {
+                        chain: Arc::clone(&for_query),
                         sole_global: false,
                     })
                 }),
@@ -943,6 +978,7 @@ where
 {
     fn into_group(self) -> MiddlewareGroup {
         let for_route = self.0.clone();
+        let for_query = self.0.clone();
         let for_router = self.0;
 
         MiddlewareGroup {
@@ -951,6 +987,7 @@ where
                 name: type_name::<L>(),
                 limits: Limits::default(),
                 route: Arc::new(move |route| route.route_layer(for_route.clone())),
+                query_route: Arc::new(move |route| route.layer(for_query.clone())),
                 router: ApplyToRouter::Layer(Arc::new(move |router| router.layer(for_router.clone()))),
             }],
         }
